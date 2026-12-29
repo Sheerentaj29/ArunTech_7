@@ -35,6 +35,14 @@ import type { PmiElement } from "./pmi-form";
 
 export interface PmiExcelRow {
   jobNo: string;
+  /** Heat Number — imported from the file when the column exists. */
+  heatNo: string;
+  /** Description — imported from the file when the column exists. */
+  description: string;
+  /** Row-level location when the file carries a Location column — used by
+      the editor to route rows into the matching location table (rows
+      without a location go to the chosen target table). */
+  location: string;
   /** Element readings keyed by element label — ALL elements are present
       (missing values are ""), so the result can replace the table rows
       wholesale without touching any other column's data. */
@@ -57,6 +65,9 @@ export interface PmiExcelSummary {
   /** Element columns whose values were imported while the column is
       currently removed from the table (values kept, hidden until restore). */
   removedColumnHits: string[];
+  /** True when the file carried a Location column and the rows are routed
+      per location by the editor. */
+  locationMapped: boolean;
   rows: PmiExcelRow[];
 }
 
@@ -76,17 +87,38 @@ function normHeader(h: unknown): string {
 }
 
 const SLNO_ALIASES = new Set(["slno", "sno", "srno", "serialno", "sl", "sln"]);
-const JOBNO_ALIASES = new Set(["jobno", "job", "jobnumber", "jobcardno", "jobno."]);
+const JOBNO_ALIASES = new Set(["jobno", "job", "jobnumber", "jobcardno", "jobno1"]);
+const HEATNO_ALIASES = new Set(["heatno", "heat", "heatnumber", "heatno1", "heatcodes"]);
+const DESC_ALIASES = new Set([
+  "description",
+  "desc",
+  "componentdescription",
+  "componentdesc",
+  "itemdescription",
+  "descriptionofcomponent",
+  "descriptionofitem",
+]);
+const LOCATION_ALIASES = new Set(["location", "loc", "locationofcomponent", "tablelocation"]);
 const ALLOY_ALIASES = new Set(["alloy", "al", "alloytype", "alloyidentification", "alloygrade"]);
 
 /** One known table field the sheet header can match. */
-type FieldKey = "slno" | "jobno" | "alloy" | (typeof ELEMENTS)[number];
+type FieldKey =
+  | "slno"
+  | "jobno"
+  | "heatno"
+  | "description"
+  | "location"
+  | "alloy"
+  | (typeof ELEMENTS)[number];
 
 function matchField(header: unknown): FieldKey | null {
   const n = normHeader(header);
   if (n === "") return null;
   if (SLNO_ALIASES.has(n)) return "slno";
   if (JOBNO_ALIASES.has(n)) return "jobno";
+  if (HEATNO_ALIASES.has(n)) return "heatno";
+  if (DESC_ALIASES.has(n)) return "description";
+  if (LOCATION_ALIASES.has(n)) return "location";
   if (ALLOY_ALIASES.has(n)) return "alloy";
   for (const el of ELEMENTS) if (n === el.toLowerCase()) return el;
   return null;
@@ -95,7 +127,10 @@ function matchField(header: unknown): FieldKey | null {
 /** Human-readable display labels for the summary messages. */
 const FIELD_LABEL: Record<FieldKey, string> = {
   slno: "Sl. No.",
-  jobno: "Job No. / Component Description",
+  jobno: "Job Number",
+  heatno: "Heat Number",
+  description: "Description",
+  location: "Location",
   alloy: "Alloy",
   Cr: "Cr",
   Ni: "Ni",
@@ -190,7 +225,8 @@ export async function importPmiExcelFile(
   if (!bestMap || bestScore < 1) {
     throw new PmiExcelError(
       "No PMI header row could be found in the file. Expected column headers: " +
-        "Sl. No., Job No., Cr, Ni, Mo, Mn, Fe, V, Cu, Co, Alloy. " +
+        "Sl. No., Job Number, Heat Number, Description, Cr, Ni, Mo, Mn, Fe, V, Cu, Co, Alloy" +
+        " (a Location column is optional and routes rows into the matching location table). " +
         "Please check the sheet and try again.",
     );
   }
@@ -201,11 +237,16 @@ export async function importPmiExcelFile(
 
   const mappedColumns: string[] = [];
   for (const el of ELEMENTS) if (colByField.has(el)) mappedColumns.push(FIELD_LABEL[el]);
-  if (colByField.has("jobno")) mappedColumns.unshift("Job No.");
+  if (colByField.has("jobno")) mappedColumns.unshift("Job Number");
+  if (colByField.has("heatno")) mappedColumns.splice(1, 0, "Heat Number");
+  if (colByField.has("description")) mappedColumns.push("Description");
+  if (colByField.has("location")) mappedColumns.push("Location");
   if (colByField.has("alloy")) mappedColumns.push("Alloy");
 
   const missingColumns: string[] = [];
-  if (!colByField.has("jobno")) missingColumns.push("Job No.");
+  if (!colByField.has("jobno")) missingColumns.push("Job Number");
+  if (!colByField.has("heatno")) missingColumns.push("Heat Number");
+  if (!colByField.has("description")) missingColumns.push("Description");
   for (const el of ELEMENTS) if (!colByField.has(el)) missingColumns.push(FIELD_LABEL[el]);
   if (!colByField.has("alloy")) missingColumns.push("Alloy");
 
@@ -229,6 +270,11 @@ export async function importPmiExcelFile(
   for (let r = headerIdx + 1; r < grid.length; r++) {
     const row = grid[r] ?? [];
     const jobNo = colByField.has("jobno") ? cellToStr(row[colByField.get("jobno") as number]) : "";
+    const heatNo = colByField.has("heatno") ? cellToStr(row[colByField.get("heatno") as number]) : "";
+    const description =
+      colByField.has("description") ? cellToStr(row[colByField.get("description") as number]) : "";
+    const location =
+      colByField.has("location") ? cellToStr(row[colByField.get("location") as number]) : "";
     const alloy = colByField.has("alloy") ? cellToStr(row[colByField.get("alloy") as number]) : "";
     const values: Record<string, string> = {};
     for (const el of ELEMENTS) {
@@ -237,9 +283,13 @@ export async function importPmiExcelFile(
     // Skip rows with no data at all in the mapped columns (blank / spacer
     // rows) — they must not become empty table rows.
     const hasData =
-      jobNo !== "" || alloy !== "" || Object.values(values).some((v) => v !== "");
+      jobNo !== "" ||
+      heatNo !== "" ||
+      description !== "" ||
+      alloy !== "" ||
+      Object.values(values).some((v) => v !== "");
     if (!hasData) continue;
-    rows.push({ jobNo, values, alloy });
+    rows.push({ jobNo, heatNo, description, location, values, alloy });
   }
 
   if (rows.length === 0) {
@@ -256,6 +306,7 @@ export async function importPmiExcelFile(
     missingColumns,
     unknownColumns,
     removedColumnHits,
+    locationMapped: colByField.has("location"),
     rows,
   };
 }

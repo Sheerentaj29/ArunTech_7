@@ -6,7 +6,7 @@
 // actions (Submit / Approve / Return / Revise / PDF download). Mirrors the
 // Borescope / Hardness detail views; the other modules are not touched.
 import { useCallback, useEffect, useState } from "react";
-import { FileCheck2, Loader2, Pencil, Send, Undo2 } from "lucide-react";
+import { FileCheck2, FileText, Loader2, Pencil, Send, Undo2 } from "lucide-react";
 import { DownloadPdfButton } from "@/components/ui/download-pdf-button";
 import { ReportDetailHeader } from "@/components/ui/report-detail-header";
 import { Button } from "@/components/ui/button";
@@ -41,6 +41,7 @@ export function PmiReportDetailView() {
   const [error, setError] = useState("");
   const [actionBusy, setActionBusy] = useState(false);
   const [pdfBusy, setPdfBusy] = useState(false);
+  const [wordBusy, setWordBusy] = useState(false);
   const [returnComments, setReturnComments] = useState("");
   const [showReturnBox, setShowReturnBox] = useState(false);
 
@@ -124,6 +125,38 @@ export function PmiReportDetailView() {
     }
   }
 
+  // ── Word download — the editable .docx counterpart of the PDF above
+  //    (same location tables, columns and values; generated live). ──
+  async function downloadWord() {
+    if (!report || wordBusy) return;
+    setWordBusy(true);
+    try {
+      const token = typeof window !== "undefined" ? window.localStorage.getItem("ira_session_token") : null;
+      const res = await fetch(`/api/pmi/${report.id}/word`, {
+        credentials: "include",
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+      });
+      if (!res.ok) {
+        const body = await res.json().catch(() => ({}));
+        throw new Error(body?.error ?? `HTTP ${res.status}`);
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `${report.reportNumber.replace(/[^a-zA-Z0-9._-]+/g, "_")}.docx`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      toast.success(`Downloaded ${a.download}`);
+    } catch (e) {
+      toast.error(`Word download failed: ${(e as Error).message}`);
+    } finally {
+      setWordBusy(false);
+    }
+  }
+
   return (
     <div className="space-y-6">
       <ReportDetailHeader
@@ -134,6 +167,10 @@ export function PmiReportDetailView() {
         reportNumber={report.reportNumber}
       >
         <DownloadPdfButton onClick={() => void downloadPdf()} busy={pdfBusy} />
+        <Button variant="outline" onClick={() => void downloadWord()} disabled={wordBusy}>
+          {wordBusy ? <Loader2 className="animate-spin" /> : <FileText />}
+          {wordBusy ? "Generating…" : "Download Word"}
+        </Button>
         {isAdmin || ["Draft", "Returned for Revision", "Changes Pending Review"].includes(report.status) ? (
           <Button onClick={() => openEditPmiReport(report.id)}>
             <Pencil className="mr-2 h-4 w-4" /> Edit

@@ -1,28 +1,33 @@
 // ─── PMI Report (Positive Material Identification) — form state library ───
-// REBUILD #3 (client request): the report keeps its existing standard
-// header, carries ONLY the required report information fields, and the
-// alloy content is organised in THREE independent groups:
+// REBUILD #4 (client request): the second step is now a set of INDEPENDENT
+// location-based tables. Every table:
 //
-//   · Location: Work Shop      — Cr Ni Mo Mn Fe V Cu Co | Alloy
-//   · Bearing White Metal      — Sn Sb Mo Pb Fe V Cu Co | Alloy
-//   · Location: Stores         — Cr Ni Mo Mn Fe V Cu Co | Alloy
+//   · carries its own EDITABLE "Location:" text box above it (nothing is
+//     hardcoded — the user types each location; new tables start empty),
+//   · shows exactly ONE two-level column header:
+//       Sl. No. | Job Number | Heat Number | Description |
+//       ALLOY CONTENT (%) → Cr Ni Mo Mn Fe V Cu Co | Alloy
+//   · starts with ONE empty data row; rows are added with Add Row,
+//   · exposes × removal on the Heat Number and Description column headers
+//     (in addition to the alloy element columns) — removal is DISPLAY-only:
+//     the stored values are kept, restoring the column brings them back.
 //
-// Every group is an independent table: its own rows, its own Add / Delete
-// controls, its own removable-and-restorable element columns and its own
-// grouped "Alloy Content" heading above the element columns.
+// The Bearing (White Metal) group keeps its own element set (Sn Sb Pb …) and
+// its static section title — it is not a location table and is unchanged.
 //
 // Column rules:
-//   · Sl. No. and Job No. / Component Description are PERMANENT columns.
-//   · every alloy ELEMENT column carries a small × control and can be
+//   · Sl. No. and Job Number are PERMANENT columns.
+//   · every alloy ELEMENT column keeps its small × control and can be
 //     removed individually and restored later — removal only changes what
 //     is DISPLAYED / PRINTED; the stored readings are kept, so re-adding a
 //     column restores its values untouched.
+//   · the same display-only rule applies to Heat Number and Description.
 //
 // Serial numbers are never stored — they are derived from the row order on
-// every surface (editor, review, PDF) so add / delete always renumbers.
+// every surface (editor, review, PDF, Word) so add / delete always renumbers.
 //
 // Nothing is prefilled: every reading starts EMPTY (no fabricated values).
-// The only default is the column configuration and the initial blank rows.
+// The only default is the column configuration and the initial blank row.
 
 export const PMI_REPORT_TYPE = "PMI" as const;
 export type PmiReportType = typeof PMI_REPORT_TYPE;
@@ -45,19 +50,46 @@ export type PmiElement = (typeof ALL_PMI_ELEMENTS)[number];
 /** Human-readable labels used by the Excel-import messages. */
 export const PMI_ELEMENT_LABELS: readonly string[] = ALL_PMI_ELEMENTS;
 
-// ── The three alloy content groups, in print order. ──
-export type PmiGroupKey = "workshop" | "bearing" | "stores";
-export const PMI_GROUP_ORDER: readonly PmiGroupKey[] = ["workshop", "bearing", "stores"];
+// ── The alloy content groups. The three FIXED groups keep their stable
+//    keys (legacy data maps onto them); tables added with "Add Table" get
+//    generated keys, so the key space is a plain string. ──
+export type PmiGroupKey = string;
+export type PmiFixedGroupKey = "workshop" | "bearing" | "stores";
+export const PMI_GROUP_ORDER: readonly PmiFixedGroupKey[] = ["workshop", "bearing", "stores"];
 
-export const PMI_GROUP_LABELS: Record<PmiGroupKey, string> = {
+/** Display labels of the FIXED groups. Only the Bearing group still prints
+    a static heading — the location tables render "Location:" + the user's
+    own editable value instead of any hardcoded label. */
+export const PMI_GROUP_LABELS: Record<PmiFixedGroupKey, string> = {
   workshop: "Location: Work Shop",
   bearing: "Bearing White Metal",
   stores: "Location: Stores",
 };
 
+/** A non-element column whose HEADER can carry an × removal control.
+    Removal is display-only (values stay stored, restore brings them back). */
+export type PmiHideableColumn = "heatNo" | "description";
+export const PMI_HIDEABLE_COLUMNS: readonly PmiHideableColumn[] = ["heatNo", "description"];
+
+export const PMI_EXTRA_COLUMN_LABELS: Record<PmiHideableColumn, string> = {
+  heatNo: "Heat Number",
+  description: "Description",
+};
+
 export function pmiGroupElements(key: PmiGroupKey): readonly string[] {
   if (key === "bearing") return PMI_BEARING_ELEMENTS;
   return PMI_WORKSHOP_ELEMENTS;
+}
+
+/** True when the group prints an editable "Location:" input above it (the
+    Bearing group keeps its static section title instead). */
+export function isPmiLocationGroup(key: PmiGroupKey): boolean {
+  return key !== "bearing";
+}
+
+/** Stable key for a table added through "Add Table". */
+export function newPmiGroupKey(): string {
+  return `table-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
 }
 
 /** One data row of a PMI Alloy Content table. `values` is keyed by the
@@ -67,23 +99,35 @@ export function pmiGroupElements(key: PmiGroupKey): readonly string[] {
     in the PDF — nothing is fabricated. */
 export interface PmiRow {
   id: string;
-  /** Job No. / Component Description — permanent table column. */
+  /** Job Number — permanent table column. */
   jobNo: string;
+  /** Heat Number — removable column (display-only removal). */
+  heatNo: string;
+  /** Description — removable column (display-only removal). */
+  description: string;
   /** Element readings keyed by element label — decimals as typed. */
   values: Record<string, string>;
   /** Alloy identification value (permanent column). */
   alloy: string;
 }
 
-/** One alloy content group — an independent table with its own rows and
-    its own shown-element configuration. */
+/** One alloy content group — an independent table with its own rows, its
+    own typed location (location tables), its own shown-element
+    configuration and its own hidden-column configuration. */
 export interface PmiGroup {
   key: PmiGroupKey;
-  /** Group heading printed above the table ("Location: Work Shop", …). */
+  /** Static section title (only the Bearing group prints it). */
   label: string;
+  /** The user-typed location shown in the "Location:" box above a
+      location-based table. Empty until the user types it — nothing is
+      hardcoded. */
+  location: string;
   /** The element columns currently shown (subset of the group's elements,
       in the reference order). Removal never deletes stored values. */
   activeElements: string[];
+  /** Non-element columns currently hidden via their × control — display
+      only, the stored values are kept. */
+  hiddenColumns: PmiHideableColumn[];
   rows: PmiRow[];
 }
 
@@ -129,28 +173,45 @@ export function newPmiRowId(): string {
   return `pmr-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
 }
 
-/** One new EMPTY row — no sample readings, no fabricated values. */
+/** One new EMPTY row — no sample readings, no fabricated values, no
+    pre-filled description text. */
 export function newPmiRow(): PmiRow {
   const values: Record<string, string> = {};
   for (const el of ALL_PMI_ELEMENTS) values[el] = "";
-  return { id: newPmiRowId(), jobNo: "", values, alloy: "" };
+  return { id: newPmiRowId(), jobNo: "", heatNo: "", description: "", values, alloy: "" };
 }
 
-/** Number of blank rows each brand-new group starts with (empty cells only
-    — layout, not data; the user can add or delete rows freely). */
-const INITIAL_BLANK_ROWS = 5;
+/** Number of blank rows each brand-new group starts with — exactly ONE
+    empty data row below the single header (client requirement). */
+const INITIAL_BLANK_ROWS = 1;
 
-function blankGroup(key: PmiGroupKey): PmiGroup {
+function blankGroup(key: PmiFixedGroupKey): PmiGroup {
   return {
     key,
     label: PMI_GROUP_LABELS[key],
+    location: "",
     activeElements: [...pmiGroupElements(key)],
+    hiddenColumns: [],
     rows: Array.from({ length: INITIAL_BLANK_ROWS }, () => newPmiRow()),
   };
 }
 
 export function defaultPmiGroups(): PmiGroup[] {
   return PMI_GROUP_ORDER.map(blankGroup);
+}
+
+/** One brand-new table from the "Add Table" button — an independent
+    location-based table with its own (empty) Location box, exactly one
+    header and one empty data row. It never touches the other tables. */
+export function newPmiGroup(): PmiGroup {
+  return {
+    key: newPmiGroupKey(),
+    label: "Location",
+    location: "",
+    activeElements: [...PMI_WORKSHOP_ELEMENTS],
+    hiddenColumns: [],
+    rows: [newPmiRow()],
+  };
 }
 
 export function defaultPmiFormState(): PmiFormState {
@@ -199,10 +260,10 @@ function orderGroupElements(key: PmiGroupKey, active: unknown): string[] {
 }
 
 /** Normalize one row of ANY historical shape into the typed row:
-    · current: { id, jobNo, values: {Cr:…, Sn:…}, alloy }
-    · previous rebuild: { id, jobNumber, description, values, alloy }
-      (jobNumber maps onto the permanent Job No. / Component Description
-      column, description is folded into it after a separator)
+    · current: { id, jobNo, heatNo, description, values: {Cr:…, Sn:…}, alloy }
+    · rebuild #3: { id, jobNo (combined "job — description"), values, alloy }
+      — the combined text stays in jobNo (no invented split); heatNo and
+      description start empty
     · the oldest flat shape: { cr, ni, mo, mn, fe, v, cu, co, al } */
 function normRow(r: unknown): PmiRow {
   const ro = (r ?? {}) as Record<string, unknown>;
@@ -231,25 +292,30 @@ function normRow(r: unknown): PmiRow {
       : typeof ro.jobNumber === "string" || typeof ro.jobNumber === "number"
         ? str(ro.jobNumber, 120)
         : "";
-  // The previous rebuild's separate `description` folds into the combined
-  // Job No. / Component Description column — both readings survive.
+  // Rebuild #4 keeps Heat Number and Description as their own columns.
+  // A legacy `description` field (rebuild #2) folded into jobNo before —
+  // a blob that carries BOTH a combined jobNo and a separate description
+  // keeps the description in its own column from now on.
+  const heatNo = typeof ro.heatNo === "string" || typeof ro.heatNo === "number" ? str(ro.heatNo, 120) : "";
   const descRaw = typeof ro.description === "string" ? ro.description.trim() : "";
-  const jobNo = descRaw && descRaw !== jobNoRaw
-    ? str(jobNoRaw ? `${jobNoRaw} — ${descRaw}` : descRaw, 120)
-    : jobNoRaw;
   const alloyLegacy = typeof ro.alloy === "string" ? ro.alloy : typeof ro.al === "string" ? ro.al : "";
   return {
     id: str(ro.id, 60) || newPmiRowId(),
-    jobNo,
+    jobNo: jobNoRaw,
+    heatNo,
+    description: str(descRaw, 200),
     values,
     alloy: str(alloyLegacy, MAX_VALUE),
   };
 }
 
-/** Groups saved by an earlier THREE-GROUP build — mapped back onto the
-    three groups BY LABEL (bearing/white-metal sheets → Bearing White Metal,
-    stores → Location: Stores, everything else → Location: Work Shop) so
-    previously entered readings return to the group they belong to. */
+/** Groups saved by an earlier build — mapped back onto the three FIXED
+    groups BY LABEL (bearing/white-metal sheets → Bearing White Metal,
+    stores → Stores, everything else → Work Shop) so previously entered
+    readings return to the group they belong to. Rebuild #4 adds the typed
+    `location` value and the hidden-column configuration per group; older
+    blobs without them keep the location empty (the old labels were
+    hardcoded decoration, never user data). */
 function groupsFromLegacyGroups(groups: unknown): PmiGroup[] | null {
   if (!Array.isArray(groups)) return null;
   const out = defaultPmiGroups();
@@ -260,22 +326,78 @@ function groupsFromLegacyGroups(groups: unknown): PmiGroup[] | null {
     const label = str(go.label ?? go.title ?? go.name ?? go.key ?? "", 120);
     const rows = Array.isArray(go.rows) ? (go.rows as unknown[]).map(normRow) : [];
     const activeRaw = go.activeElements ?? go.elements;
-    let target: PmiGroupKey = "workshop";
+    let target: PmiFixedGroupKey = "workshop";
     if (/white|metal|bearing|sn|sb/i.test(label)) target = "bearing";
     else if (/store/i.test(label)) target = "stores";
-    else if (workshopSeen) target = rows.length > 0 ? "workshop" : "workshop";
+    else if (workshopSeen) target = "workshop";
     const tgt = out.find((x) => x.key === target)!;
     tgt.rows = tgt.rows.filter((r) => {
-      const empty = Object.values(r.values).every((v) => v === "") && r.jobNo === "" && r.alloy === "";
+      const empty =
+        Object.values(r.values).every((v) => v === "") &&
+        r.jobNo === "" &&
+        r.heatNo === "" &&
+        r.description === "" &&
+        r.alloy === "";
       return !empty;
     });
     tgt.rows.push(...rows);
     const ordered = orderGroupElements(target, activeRaw);
     if (ordered.length > 0) tgt.activeElements = ordered;
+    if (typeof go.location === "string") tgt.location = str(go.location, 200);
+    if (Array.isArray(go.hiddenColumns)) {
+      tgt.hiddenColumns = (go.hiddenColumns as unknown[]).filter(
+        (c): c is PmiHideableColumn =>
+          c === "heatNo" || c === "description",
+      );
+    }
     if (target === "workshop") workshopSeen = true;
     if (rows.length > 0) matched = true;
   }
   return matched || groups.length > 0 ? out : null;
+}
+
+/** Groups saved by the CURRENT (rebuild #4) build — mapped 1:1, keys and
+    order preserved, so user-created "Add Table" tables reopen exactly as
+    saved (the legacy label-based re-merge would fold them into the fixed
+    groups). Detected by the rebuild #4-only fields: a `location` string or
+    a `hiddenColumns` array on any group, or a non-fixed group key. */
+function groupsFromCurrentShape(groups: unknown[]): PmiGroup[] | null {
+  const isCurrent = groups.some((g) => {
+    const go = (g ?? {}) as Record<string, unknown>;
+    const key = typeof go.key === "string" ? go.key : "";
+    return (
+      Array.isArray(go.hiddenColumns) ||
+      typeof go.location === "string" ||
+      !PMI_GROUP_ORDER.includes(key as PmiFixedGroupKey)
+    );
+  });
+  if (!isCurrent) return null;
+  const out: PmiGroup[] = [];
+  for (const g of groups) {
+    const go = (g ?? {}) as Record<string, unknown>;
+    const rawKey = typeof go.key === "string" && go.key.trim() !== "" ? go.key : newPmiGroupKey();
+    const label = str(go.label ?? go.title ?? go.name ?? "", 120);
+    const rows = Array.isArray(go.rows)
+      ? (go.rows as unknown[]).slice(0, MAX_ROWS).map(normRow)
+      : [];
+    const ordered = orderGroupElements(rawKey, go.activeElements);
+    out.push({
+      key: rawKey,
+      label: label || (rawKey === "bearing" ? PMI_GROUP_LABELS.bearing : "Location"),
+      location: typeof go.location === "string" ? str(go.location, 200) : "",
+      activeElements:
+        ordered.length > 0
+          ? ordered
+          : Array.isArray(go.activeElements)
+            ? [] // an explicitly emptied group stays empty — never a parse accident
+            : [...pmiGroupElements(rawKey)],
+      hiddenColumns: Array.isArray(go.hiddenColumns)
+        ? (go.hiddenColumns as unknown[]).filter((c): c is PmiHideableColumn => c === "heatNo" || c === "description")
+        : [],
+      rows,
+    });
+  }
+  return out.length > 0 ? out : null;
 }
 
 /** Normalize a saved formState JSON (or object) into the typed shape.
@@ -326,10 +448,11 @@ export function normalizePmiFormState(input: unknown): PmiFormState {
   base.approverName = str(o.approverName, 120);
   base.approverDesignation = str(o.approverDesignation, 120);
 
-  // ── Groups — current shape first, then the historical migrations ──
+  // ── Groups — rebuild #4 shape first (1:1, dynamic tables preserved),
+  //    then the historical label-based migrations ──
   let groups: PmiGroup[] | null = null;
   if (Array.isArray(o.groups) && o.groups.length > 0) {
-    groups = groupsFromLegacyGroups(o.groups);
+    groups = groupsFromCurrentShape(o.groups) ?? groupsFromLegacyGroups(o.groups);
   }
   if (!groups && Array.isArray(o.rows)) {
     // REBUILD #2 single-table shape — its rows (and column configuration)
@@ -362,7 +485,9 @@ export function normalizePmiFormState(input: unknown): PmiFormState {
       ? PMI_GROUP_ORDER.map((key) => ({
           key,
           label: PMI_GROUP_LABELS[key],
+          location: "",
           activeElements: [...pmiGroupElements(key)],
+          hiddenColumns: [],
           rows: [],
         }))
       : defaultPmiGroups();

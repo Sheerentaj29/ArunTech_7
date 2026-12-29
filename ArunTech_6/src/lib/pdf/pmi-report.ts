@@ -54,8 +54,6 @@ import { WORKSPACE_ROOT } from "@/lib/workspace-root";
 import {
   normalizePmiFormState,
   PMI_GROUP_LABELS,
-  PMI_GROUP_ORDER,
-  pmiGroupElements,
   type PmiFormState,
   type PmiGroup,
 } from "@/lib/pmi-form";
@@ -283,27 +281,40 @@ export async function generatePmiReportPdf(stream: Writable, reportId: string): 
     y += rowH;
   }
 
-  // ═══ THE THREE ALLOY CONTENT GROUPS — flowing DIRECTLY below the report
-  //     header and the report information grid on the SAME page (client
-  //     request: the first table starts immediately after the header — no
-  //     forced page break, no separate cover page). Each group prints its
-  //     own heading line, its own two-level column header (Sl. No. | Job
-  //     No. / Component Description | ALLOY CONTENT (%) spanning the group's
-  //     element columns + Alloy) and its own rows; a group that outgrows the
-  //     page continues cleanly with the shared header, the group heading and
-  //     the column header repeated — never breaking column alignment. ═══
+  // ═══ THE ALLOY CONTENT TABLES — flowing DIRECTLY below the report header
+  //     and the report information grid on the SAME page. Every group in
+  //     its SAVED order (fixed tables + every user-created "Add Table"
+  //     table): its own heading line — "Location: <typed value>" for the
+  //     location tables, the static title for the Bearing group — its own
+  //     ONE two-level column header (Sl. No. | Job Number | Heat Number |
+  //     Description | ALLOY CONTENT (%) spanning the element columns +
+  //     Alloy) and its own rows. Hidden (× removed) columns disappear
+  //     completely and the remaining columns re-distribute the width; the
+  //     stored values are untouched. A group that outgrows the page
+  //     continues with the shared header, its heading and the column header
+  //     repeated — never breaking column alignment. Serial numbers continue
+  //     automatically and are generated from the row order. ═══
   const GROUP_HEAD_SZ = 10.5;
   const GROUP_HEAD_H = 16;
   const HEAD_TOP_H = 14;
   const HEAD_BOT_H = 14;
   const ROW_H = 17;
   const slW = USABLE_W * 0.06;
-  const jobW = USABLE_W * 0.16;
+  const jobW = USABLE_W * 0.12;
+  const heatW = USABLE_W * 0.12;
+  const descW = USABLE_W * 0.16;
   const alloyW = USABLE_W * 0.1;
 
   const drawGroupHeading = (group: PmiGroup): void => {
+    // Location tables print the label with the USER-TYPED location; only
+    // the Bearing group keeps its static section title. An empty location
+    // prints the standard empty marker — nothing is invented.
+    const headingText =
+      group.key === "bearing"
+        ? PMI_GROUP_LABELS.bearing
+        : `Location: ${group.location.trim() || "—"}`;
     doc.font(FONT_BOLD).fontSize(GROUP_HEAD_SZ).fillColor("#000");
-    doc.text(PMI_GROUP_LABELS[group.key], MARGIN, y + (GROUP_HEAD_H - GROUP_HEAD_SZ - 1.5) / 2, {
+    doc.text(headingText, MARGIN, y + (GROUP_HEAD_H - GROUP_HEAD_SZ - 1.5) / 2, {
       width: USABLE_W,
       align: "left",
       lineBreak: false,
@@ -311,42 +322,57 @@ export async function generatePmiReportPdf(stream: Writable, reportId: string): 
     y += GROUP_HEAD_H;
   };
 
-  /** The two-level column header of ONE group: row 1 = Sl. No. | Job No. /
-      Component Description (both spanning both rows) | ALLOY CONTENT (%)
-      merged over the element columns + Alloy; row 2 = element labels +
-      Alloy. Repeated on every page the group occupies. */
+  /** The two-level column header of ONE group: row 1 = Sl. No. | Job
+      Number | Heat Number | Description (each spanning both rows) |
+      ALLOY CONTENT (%) merged over the element columns + Alloy; row 2 =
+      element labels + Alloy. Hidden (× removed) columns are omitted and
+      the freed width flows back to the element columns. Repeated on every
+      page the group occupies — never per row. */
   const drawTableHeader = (group: PmiGroup): void => {
     const active = group.activeElements;
-    const elemW = (USABLE_W - slW - jobW - alloyW) / Math.max(1, active.length);
+    const showHeat = !group.hiddenColumns.includes("heatNo");
+    const showDesc = !group.hiddenColumns.includes("description");
+    const fixedW = slW + jobW + (showHeat ? heatW : 0) + (showDesc ? descW : 0) + alloyW;
+    const elemW = (USABLE_W - fixedW) / Math.max(1, active.length);
     let x = MARGIN;
     const tableSize = SZ_TABLE;
+    const spannedHead = (w: number, label: string): void => {
+      stroke(x, y, w, HEAD_TOP_H + HEAD_BOT_H, BORDER, HEAD_FILL);
+      doc.font(FONT_BOLD).fontSize(tableSize).fillColor("#000");
+      doc.text(label, x, y + HEAD_TOP_H + (HEAD_BOT_H - tableSize - 1.5) / 2, { width: w, align: "center", lineBreak: false });
+      x += w;
+    };
     stroke(x, y, slW, HEAD_TOP_H + HEAD_BOT_H, BORDER, HEAD_FILL);
     doc.font(FONT_BOLD).fontSize(tableSize).fillColor("#000");
     doc.text("Sl. No.", x, y + HEAD_TOP_H + (HEAD_BOT_H - tableSize - 1.5) / 2, { width: slW, align: "center", lineBreak: false });
     x += slW;
-    stroke(x, y, jobW, HEAD_TOP_H + HEAD_BOT_H, BORDER, HEAD_FILL);
-    // Two-line wrapped header — the client's full column name.
-    doc.font(FONT_BOLD).fontSize(7);
-    doc.text("Job No. / Component Description", x + 2, y + 3, {
-      width: jobW - 4,
-      align: "center",
-      lineBreak: true,
-    });
-    x += jobW;
+    spannedHead(jobW, "Job Number");
+    if (showHeat) spannedHead(heatW, "Heat Number");
+    if (showDesc) {
+      stroke(x, y, descW, HEAD_TOP_H + HEAD_BOT_H, BORDER, HEAD_FILL);
+      doc.font(FONT_BOLD).fontSize(7);
+      doc.text("Description", x + 2, y + HEAD_TOP_H + (HEAD_BOT_H - 7 - 1.5) / 2, {
+        width: descW - 4,
+        align: "center",
+        lineBreak: true,
+      });
+      doc.font(FONT_BOLD).fontSize(tableSize);
+      x += descW;
+    }
     const spanW = elemW * Math.max(1, active.length) + alloyW;
     stroke(x, y, spanW, HEAD_TOP_H, BORDER, HEAD_FILL);
     doc.font(FONT_BOLD).fontSize(tableSize).fillColor("#000");
     doc.text("ALLOY CONTENT (%)", x, y + (HEAD_TOP_H - tableSize - 1.5) / 2, { width: spanW, align: "center", lineBreak: false });
+    let ex = x;
     for (let i = 0; i < active.length; i++) {
-      const ex = MARGIN + slW + jobW + i * elemW;
       stroke(ex, y + HEAD_TOP_H, elemW, HEAD_BOT_H, BORDER, HEAD_FILL);
       doc.font(FONT_BOLD).fontSize(tableSize).fillColor("#000");
       doc.text(active[i], ex, y + HEAD_TOP_H + (HEAD_BOT_H - tableSize - 1.5) / 2, { width: elemW, align: "center", lineBreak: false });
+      ex += elemW;
     }
-    const ax = MARGIN + slW + jobW + active.length * elemW;
-    stroke(ax, y + HEAD_TOP_H, alloyW, HEAD_BOT_H, BORDER, HEAD_FILL);
+    stroke(ex, y + HEAD_TOP_H, alloyW, HEAD_BOT_H, BORDER, HEAD_FILL);
     doc.font(FONT_BOLD).fontSize(tableSize).fillColor("#000");
-    doc.text("Alloy", ax, y + HEAD_TOP_H + (HEAD_BOT_H - tableSize - 1.5) / 2, { width: alloyW, align: "center", lineBreak: false });
+    doc.text("Alloy", ex, y + HEAD_TOP_H + (HEAD_BOT_H - tableSize - 1.5) / 2, { width: alloyW, align: "center", lineBreak: false });
     doc.fillColor("#000");
     y += HEAD_TOP_H + HEAD_BOT_H;
   };
@@ -355,7 +381,10 @@ export async function generatePmiReportPdf(stream: Writable, reportId: string): 
       current page and paginating cleanly (header + group heading + column
       header repeated) when the rows outgrow the page. */
   const drawGroup = (group: PmiGroup): void => {
-    const elemW = (USABLE_W - slW - jobW - alloyW) / Math.max(1, group.activeElements.length);
+    const showHeat = !group.hiddenColumns.includes("heatNo");
+    const showDesc = !group.hiddenColumns.includes("description");
+    const fixedW = slW + jobW + (showHeat ? heatW : 0) + (showDesc ? descW : 0) + alloyW;
+    const elemW = (USABLE_W - fixedW) / Math.max(1, group.activeElements.length);
     const startFreshPage = (): void => {
       doc.addPage({ size: [PAGE_W, PAGE_H], margins: { top: 0, bottom: 0, left: 0, right: 0 } });
       drawFooter();
@@ -388,30 +417,32 @@ export async function generatePmiReportPdf(stream: Writable, reportId: string): 
       if (y + ROW_H > PAGE_MAX_Y) startFreshPage();
       let x = MARGIN;
       const h = ROW_H;
-      // Sl. No. — automatic numbering (correct after any add / delete).
-      doc.font(FONT_REGULAR).fontSize(SZ_TABLE).fillColor("#000");
-      doc.text(String(ri + 1), x, y + (h - SZ_TABLE - 1.5) / 2, { width: slW, align: "center", lineBreak: false });
-      stroke(x, y, slW, h);
-      x += slW;
-      doc.text(row.jobNo, x + 2, y + (h - SZ_TABLE - 1.5) / 2, { width: jobW - 4, align: "center", lineBreak: false, ellipsis: true });
-      stroke(x, y, jobW, h);
-      x += jobW;
-      for (let i = 0; i < group.activeElements.length; i++) {
-        const v = row.values[group.activeElements[i]] ?? "";
+      const cell = (txt: string, w: number, align: "center" | "left" = "center"): void => {
         doc.font(FONT_REGULAR).fontSize(SZ_TABLE).fillColor("#000");
-        doc.text(v, x, y + (h - SZ_TABLE - 1.5) / 2, { width: elemW, align: "center", lineBreak: false, ellipsis: true });
-        stroke(x, y, elemW, h);
-        x += elemW;
+        doc.text(txt, x + (align === "left" ? 2 : 0), y + (h - SZ_TABLE - 1.5) / 2, {
+          width: w - (align === "left" ? 4 : 0),
+          align,
+          lineBreak: false,
+          ellipsis: true,
+        });
+        stroke(x, y, w, h);
+        x += w;
+      };
+      // Sl. No. — automatic numbering (correct after any add / delete).
+      cell(String(ri + 1), slW);
+      cell(row.jobNo, jobW);
+      if (showHeat) cell(row.heatNo, heatW);
+      if (showDesc) cell(row.description, descW, "left");
+      for (let i = 0; i < group.activeElements.length; i++) {
+        cell(row.values[group.activeElements[i]] ?? "", elemW);
       }
-      doc.text(row.alloy, x, y + (h - SZ_TABLE - 1.5) / 2, { width: alloyW, align: "center", lineBreak: false, ellipsis: true });
-      stroke(x, y, alloyW, h);
+      cell(row.alloy, alloyW);
       y += h;
     });
     y += 6; // small gap between groups
   };
-  for (const key of PMI_GROUP_ORDER) {
-    const group = form.groups.find((g) => g.key === key);
-    if (group) drawGroup(group);
+  for (const group of form.groups) {
+    drawGroup(group);
   }
   doc.fillColor("#000");
 

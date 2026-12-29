@@ -61,14 +61,17 @@ import { apiFetch } from "@/lib/api-client";
 import {
   defaultPmiFormState,
   normalizePmiFormState,
+  newPmiGroup,
   newPmiRow,
   newPmiRowId,
   pmiGroupElements,
+  isPmiLocationGroup,
   PMI_GROUP_LABELS,
-  PMI_GROUP_ORDER,
+  PMI_EXTRA_COLUMN_LABELS,
   type PmiFormState,
   type PmiGroup,
   type PmiGroupKey,
+  type PmiHideableColumn,
   type PmiRow,
 } from "@/lib/pmi-form";
 import {
@@ -321,6 +324,46 @@ export function PmiReportFormView() {
     }));
   }, []);
 
+  // ── REBUILD #4: per-table Location, hidden non-element columns and the
+  //    Add Table control. ──
+  const updateGroupLocation = useCallback((groupKey: PmiGroupKey, value: string) => {
+    setForm((f) => ({
+      ...f,
+      groups: f.groups.map((g) => (g.key !== groupKey ? g : { ...g, location: value })),
+    }));
+  }, []);
+
+  /** Add Table — appends one INDEPENDENT location-based table (own empty
+      Location box, exactly one header, one empty data row). Existing
+      tables and their data are untouched. */
+  const addTable = useCallback(() => {
+    setForm((f) => ({ ...f, groups: [...f.groups, newPmiGroup()] }));
+  }, []);
+
+  /** × on the Heat Number / Description column header — hides the column
+      from this table only (display-only; the stored values are kept). */
+  const removeExtraColumn = useCallback((groupKey: PmiGroupKey, column: PmiHideableColumn) => {
+    setForm((f) => ({
+      ...f,
+      groups: f.groups.map((g) =>
+        g.key !== groupKey || g.hiddenColumns.includes(column)
+          ? g
+          : { ...g, hiddenColumns: [...g.hiddenColumns, column] },
+      ),
+    }));
+  }, []);
+
+  /** Restore a hidden Heat Number / Description column — values re-appear
+      untouched. */
+  const restoreExtraColumn = useCallback((groupKey: PmiGroupKey, column: PmiHideableColumn) => {
+    setForm((f) => ({
+      ...f,
+      groups: f.groups.map((g) =>
+        g.key !== groupKey ? g : { ...g, hiddenColumns: g.hiddenColumns.filter((c) => c !== column) },
+      ),
+    }));
+  }, []);
+
   // ── Excel import — parse on choose, then REPLACE only on confirmation.
   //     The target group is chosen beside the upload button (Work Shop by
   //     default); the importer maps bearing sheets (Sn / Sb / Pb) as well. ──
@@ -349,24 +392,77 @@ export function PmiReportFormView() {
     }
   }
 
+  /** Human label of a group for messages and the import-target picker. */
+  const groupDisplayLabel = useCallback(
+    (g: PmiGroup, index: number) =>
+      g.key === "bearing"
+        ? PMI_GROUP_LABELS.bearing
+        : g.location.trim() !== ""
+          ? `Location: ${g.location.trim()}`
+          : `Table ${index + 1}${g.key === "workshop" ? " (Work Shop)" : ""}`,
+    [],
+  );
+
   /** The explicit REPLACE action — the only way imported rows enter the
-      table, so a new upload can never silently duplicate the previous
-      import (the previous table content is replaced in full). */
+      tables, so a new upload can never silently duplicate the previous
+      import. Job Number, Heat Number, Description and every alloy value in
+      the file are imported; Serial Number never is (it is generated from
+      the row order). When the file carried a Location column, each row is
+      routed into the location table whose Location box matches the row's
+      value (a matching table is created when none exists); rows without a
+      location go to the chosen target table. */
   function confirmExcelReplace() {
     if (!excelSummary) return;
-    const importedRows: PmiRow[] = excelSummary.rows.map((r) => ({
+    const makeRow = (r: PmiExcelSummary["rows"][number]): PmiRow => ({
       id: newPmiRowId(),
       jobNo: r.jobNo,
+      heatNo: r.heatNo,
+      description: r.description,
       values: { ...r.values },
       alloy: r.alloy,
-    }));
-    setForm((f) => ({
-      ...f,
-      groups: f.groups.map((g) => (g.key === excelTargetGroup ? { ...g, rows: importedRows } : g)),
-    }));
+    });
+    setForm((f) => {
+      let groups = [...f.groups];
+      // ── Rows WITH a location → the matching location table (create when
+      //    none exists). Matching is case-insensitive on the trimmed value.
+      const byLocation = new Map<string, PmiRow[]>();
+      const plain: PmiRow[] = [];
+      for (const r of excelSummary.rows) {
+        const loc = r.location.trim();
+        if (loc !== "") {
+          const k = loc.toLowerCase();
+          byLocation.set(k, [...(byLocation.get(k) ?? []), makeRow(r)]);
+        } else {
+          plain.push(makeRow(r));
+        }
+      }
+      for (const [k, rows] of byLocation) {
+        const idx = groups.findIndex(
+          (g) => isPmiLocationGroup(g.key) && g.location.trim().toLowerCase() === k,
+        );
+        if (idx >= 0) {
+          groups[idx] = { ...groups[idx], rows };
+        } else {
+          const fresh = newPmiGroup();
+          // keep the user's original casing from the first matching row
+          fresh.location =
+            excelSummary.rows.find((r) => r.location.trim().toLowerCase() === k)?.location.trim() ?? k;
+          fresh.rows = rows;
+          groups.push(fresh);
+        }
+      }
+      // ── Rows WITHOUT a location → the chosen target table. ──
+      if (plain.length > 0) {
+        groups = groups.map((g) => (g.key === excelTargetGroup ? { ...g, rows: plain } : g));
+      }
+      return { ...f, groups };
+    });
     setExcelSummary(null);
+    const routed = excelSummary.locationMapped
+      ? ` — rows were routed to their location tables${excelSummary.rows.some((r) => r.location.trim() === "") ? " (rows without a location went to the chosen table)" : ""}`
+      : "";
     toast.success(
-      `${PMI_GROUP_LABELS[excelTargetGroup]} table replaced with ${importedRows.length} row${importedRows.length === 1 ? "" : "s"} from ${excelSummary.fileName}`,
+      `Imported ${excelSummary.rows.length} row${excelSummary.rows.length === 1 ? "" : "s"} from ${excelSummary.fileName}${routed}`,
     );
   }
 
@@ -565,10 +661,12 @@ export function PmiReportFormView() {
   );
 
   // ── Column width math — the element columns share the width left after
-  //    the permanent columns; removing a column re-distributes it. ──
+  //    the fixed columns; removing any column re-distributes it. ──
   const SL_PCT = 6;
-  const JOB_PCT = 16;
-  const ALLOY_PCT = 10;
+  const JOB_PCT = 12;
+  const HEAT_PCT = 12;
+  const DESC_PCT = 16;
+  const ALLOY_PCT = 9;
   const ACTIONS_PCT = 7;
   const headCell = "border border-zinc-400 bg-[#e8eef3] px-0.5 py-1 text-center font-semibold text-[11pt]";
 
@@ -584,13 +682,31 @@ export function PmiReportFormView() {
   //     (ReportHeader / ApprovalBlock below follow the same pattern.) ═══
   const alloyContentTable = (group: PmiGroup) => {
     const activeElements = group.activeElements;
-    const elementPct = (100 - SL_PCT - JOB_PCT - ALLOY_PCT - ACTIONS_PCT) / Math.max(1, activeElements.length);
+    const showHeat = !group.hiddenColumns.includes("heatNo");
+    const showDesc = !group.hiddenColumns.includes("description");
+    const fixedPct = SL_PCT + JOB_PCT + (showHeat ? HEAT_PCT : 0) + (showDesc ? DESC_PCT : 0) + ALLOY_PCT + ACTIONS_PCT;
+    const elementPct = (100 - fixedPct) / Math.max(1, activeElements.length);
+    const colCount = 2 + (showHeat ? 1 : 0) + (showDesc ? 1 : 0) + activeElements.length + 1 + 1;
+    // The small × control under a removable column header.
+    const headerX = (label: string, onRemove: () => void) => (
+      <button
+        type="button"
+        aria-label={`Remove ${label} column`}
+        title={`Remove the ${label} column (its entered values are kept and come back when restored)`}
+        className="mt-0.5 flex h-4 w-4 items-center justify-center rounded-sm bg-white/70 text-zinc-500 ring-1 ring-zinc-300 hover:bg-red-50 hover:text-red-600"
+        onClick={onRemove}
+      >
+        <X className="h-2.5 w-2.5" />
+      </button>
+    );
     return (
     <div className="min-w-[900px]">
       <table className="w-full border-collapse" style={{ tableLayout: "fixed" }}>
         <colgroup>
           <col style={{ width: `${SL_PCT}%` }} />
           <col style={{ width: `${JOB_PCT}%` }} />
+          {showHeat && <col style={{ width: `${HEAT_PCT}%` }} />}
+          {showDesc && <col style={{ width: `${DESC_PCT}%` }} />}
           {activeElements.map((el) => <col key={el} style={{ width: `${elementPct}%` }} />)}
           <col style={{ width: `${ALLOY_PCT}%` }} />
           <col style={{ width: `${ACTIONS_PCT}%` }} />
@@ -598,10 +714,28 @@ export function PmiReportFormView() {
         <thead>
           <tr>
             <th rowSpan={2} className={headCell}>Sl. No.</th>
-            <th rowSpan={2} className={headCell}>Job No. / Component Description</th>
+            <th rowSpan={2} className={headCell}>Job Number</th>
+            {/* Heat Number and Description are the only non-element columns
+                with an × removal control — removal is display-only. */}
+            {showHeat && (
+              <th rowSpan={2} className={headCell}>
+                <div className="flex flex-col items-center justify-center leading-none">
+                  <span>Heat Number</span>
+                  {headerX("Heat Number", () => removeExtraColumn(group.key, "heatNo"))}
+                </div>
+              </th>
+            )}
+            {showDesc && (
+              <th rowSpan={2} className={headCell}>
+                <div className="flex flex-col items-center justify-center leading-none">
+                  <span>Description</span>
+                  {headerX("Description", () => removeExtraColumn(group.key, "description"))}
+                </div>
+              </th>
+            )}
             {/* THE merged Alloy Content heading — spans every element
                 column AND the Alloy identification column, exactly as the
-                reference image arranges them. */}
+                reference image arranges them. Rendered ONCE per table. */}
             <th colSpan={activeElements.length + 1} className={headCell}>
               ALLOY CONTENT (%)
             </th>
@@ -637,17 +771,39 @@ export function PmiReportFormView() {
           {group.rows.map((row, ri) => (
             <tr key={row.id}>
               {/* Serial number — automatic, always correct after any row
-                  addition or deletion. */}
+                  addition or deletion. Never imported from Excel. */}
               <td className="border border-zinc-400 bg-white text-center text-[11pt] text-[#333333]">{ri + 1}</td>
               <td className="border border-zinc-400 p-0">
                 <Input
                   className="h-8 w-full rounded-none border-0 bg-white px-1 text-center text-[11pt] text-[#333333] shadow-none focus-visible:ring-1 focus-visible:ring-[#1F91BA]"
                   value={row.jobNo}
-                  placeholder="Job no. / description"
-                  aria-label={`Job No. / Component Description of row ${ri + 1}, ${group.label}`}
+                  placeholder="Job number"
+                  aria-label={`Job Number of row ${ri + 1}, ${group.label}`}
                   onChange={(e) => updateRow(group.key, row.id, { jobNo: e.target.value })}
                 />
               </td>
+              {showHeat && (
+                <td className="border border-zinc-400 p-0">
+                  <Input
+                    className="h-8 w-full rounded-none border-0 bg-white px-1 text-center text-[11pt] text-[#333333] shadow-none focus-visible:ring-1 focus-visible:ring-[#1F91BA]"
+                    value={row.heatNo}
+                    placeholder="Heat no."
+                    aria-label={`Heat Number of row ${ri + 1}, ${group.label}`}
+                    onChange={(e) => updateRow(group.key, row.id, { heatNo: e.target.value })}
+                  />
+                </td>
+              )}
+              {showDesc && (
+                <td className="border border-zinc-400 p-0">
+                  <Input
+                    className="h-8 w-full rounded-none border-0 bg-white px-1 text-[11pt] text-[#333333] shadow-none focus-visible:ring-1 focus-visible:ring-[#1F91BA]"
+                    value={row.description}
+                    placeholder="Description"
+                    aria-label={`Description of row ${ri + 1}, ${group.label}`}
+                    onChange={(e) => updateRow(group.key, row.id, { description: e.target.value })}
+                  />
+                </td>
+              )}
               {activeElements.map((el) => (
                 <td key={el} className="border border-zinc-400 p-0">
                   <Input
@@ -690,7 +846,7 @@ export function PmiReportFormView() {
           {group.rows.length === 0 && (
             <tr>
               <td
-                colSpan={2 + activeElements.length + 1 + 1}
+                colSpan={colCount}
                 className="border border-zinc-400 bg-white px-3 py-4 text-center text-[11pt] text-zinc-400"
               >
                 No rows — add rows with the Add Row button or import an Excel file.
@@ -725,10 +881,11 @@ export function PmiReportFormView() {
           </span>
         </div>
         <p className="text-sm text-muted-foreground">
-          Page 1 carries the standard report header and the required report information; Next Page opens the three PMI
-          Alloy Content groups (Location: Work Shop · Bearing White Metal · Location: Stores). Every element column can
-          be removed (×) and restored per group; serial numbers renumber automatically; Excel imports map by header
-          name into the chosen group.
+          Page 1 carries the standard report header and the required report information; Next Page opens the PMI Alloy
+          Content tables — each with its own editable Location box, exactly one header, one empty starting row and its
+          own Add Row control (Add Table creates further independent location tables). Element columns, Heat Number and
+          Description can be removed (×) and restored per table; serial numbers renumber automatically; Excel imports
+          map by header name and fill Job Number, Heat Number, Description and every alloy column.
         </p>
       </div>
 
@@ -912,14 +1069,15 @@ export function PmiReportFormView() {
                   <Select value={excelTargetGroup} onValueChange={(v) => setExcelTargetGroup(v as PmiGroupKey)}>
                     <SelectTrigger className="h-9 w-[220px] bg-white"><SelectValue /></SelectTrigger>
                     <SelectContent>
-                      {PMI_GROUP_ORDER.map((k) => (
-                        <SelectItem key={k} value={k}>{PMI_GROUP_LABELS[k]}</SelectItem>
+                      {form.groups.map((g, i) => (
+                        <SelectItem key={g.key} value={g.key}>{groupDisplayLabel(g, i)}</SelectItem>
                       ))}
                     </SelectContent>
                   </Select>
                 </div>
                 <span className="text-[10px] text-zinc-400">
-                  Every group below carries its own Add Row control; the × under an element header removes that column.
+                  Job Number, Heat Number, Description and every alloy value are imported; serial numbers are generated
+                  automatically. A Location column in the file routes rows into their location tables.
                 </span>
               </div>
 
@@ -968,50 +1126,96 @@ export function PmiReportFormView() {
                 </div>
               )}
 
-              {/* ── THE THREE ALLOY CONTENT GROUPS — Location: Work Shop ·
-                  Bearing White Metal · Location: Stores. Each group is an
-                  INDEPENDENT table: its own grouped heading, its own Add Row
-                  control, its own removable element columns and its own
-                  rows. Rendered via FUNCTION CALLS (alloyContentTable(group))
-                  so no input is ever remounted while typing. ── */}
-              {form.groups.map((group) => {
-                const removed = pmiGroupElements(group.key).filter((el) => !group.activeElements.includes(el));
+              {/* ── THE ALLOY CONTENT TABLES — three fixed tables to start
+                  (Location tables + Bearing) plus every table the user adds
+                  with Add Table. Each is an INDEPENDENT section: its own
+                  editable Location box (location tables), exactly ONE
+                  column header, its own rows and Add Row control, and its
+                  own removable columns. Rendered via FUNCTION CALLS
+                  (alloyContentTable(group)) so no input is ever remounted
+                  while typing. ── */}
+              {form.groups.map((group, gi) => {
+                const removedElements = pmiGroupElements(group.key).filter((el) => !group.activeElements.includes(el));
+                const hiddenExtra = group.hiddenColumns;
+                const nothingRemoved = removedElements.length === 0 && hiddenExtra.length === 0;
                 return (
                   <div key={group.key} className="mt-7 first:mt-2">
-                    <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-                      <p className="text-center text-sm font-bold text-black" style={{ fontSize: "12pt" }}>
+                    {/* The Location line — an editable box above each
+                        location-based table; nothing is hardcoded. */}
+                    {isPmiLocationGroup(group.key) ? (
+                      <div className="mb-2 flex flex-wrap items-center gap-2">
+                        <span className="font-bold text-black" style={{ fontSize: "12pt" }}>Location:</span>
+                        <Input
+                          className="h-9 w-[320px] rounded-none border-zinc-400 text-[11pt]"
+                          value={group.location}
+                          placeholder="Type the location for this table"
+                          aria-label={`Location of ${groupDisplayLabel(group, gi)}`}
+                          onChange={(e) => updateGroupLocation(group.key, e.target.value)}
+                        />
+                      </div>
+                    ) : (
+                      <p className="mb-2 text-center font-bold text-black" style={{ fontSize: "12pt" }}>
                         {group.label}
                       </p>
-                      <div className="flex flex-wrap items-center gap-2">
-                        <Button variant="outline" className="h-8" onClick={() => addRow(group.key)}>
-                          <Plus className="mr-1.5 h-4 w-4" /> Add Row
-                        </Button>
-                        {removed.length > 0 ? (
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <span className="text-[10px] font-medium text-zinc-500">Removed columns — click to restore:</span>
-                            {removed.map((el) => (
-                              <button
-                                key={el}
-                                type="button"
-                                title={`Restore the ${el} column (previously typed values come back)`}
-                                className="inline-flex h-6 items-center gap-1 rounded-md border border-dashed border-zinc-400 bg-white px-2 text-[11px] font-medium text-zinc-600 hover:border-emerald-500 hover:text-emerald-700"
-                                onClick={() => restoreColumn(group.key, el)}
-                              >
-                                <Plus className="h-3 w-3" /> {el}
-                              </button>
-                            ))}
-                          </div>
-                        ) : (
-                          <span className="text-[10px] text-zinc-400">
-                            Click the × under an element header to remove that column.
-                          </span>
-                        )}
-                      </div>
-                    </div>
+                    )}
                     {alloyContentTable(group)}
+                    {/* Add Row — directly below its table, adds one empty
+                        row to THIS table without repeating the header. */}
+                    <div className="mt-2 flex flex-wrap items-center gap-2">
+                      <Button variant="outline" className="h-8" onClick={() => addRow(group.key)}>
+                        <Plus className="mr-1.5 h-4 w-4" /> Add Row
+                      </Button>
+                      {nothingRemoved ? (
+                        <span className="text-[10px] text-zinc-400">
+                          Click the × under an element, Heat Number or Description header to remove that column.
+                        </span>
+                      ) : (
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="text-[10px] font-medium text-zinc-500">Removed columns — click to restore:</span>
+                          {hiddenExtra.map((col) => (
+                            <button
+                              key={col}
+                              type="button"
+                              title={`Restore the ${PMI_EXTRA_COLUMN_LABELS[col]} column (previously typed values come back)`}
+                              className="inline-flex h-6 items-center gap-1 rounded-md border border-dashed border-zinc-400 bg-white px-2 text-[11px] font-medium text-zinc-600 hover:border-emerald-500 hover:text-emerald-700"
+                              onClick={() => restoreExtraColumn(group.key, col)}
+                            >
+                              <Plus className="h-3 w-3" /> {PMI_EXTRA_COLUMN_LABELS[col]}
+                            </button>
+                          ))}
+                          {removedElements.map((el) => (
+                            <button
+                              key={el}
+                              type="button"
+                              title={`Restore the ${el} column (previously typed values come back)`}
+                              className="inline-flex h-6 items-center gap-1 rounded-md border border-dashed border-zinc-400 bg-white px-2 text-[11px] font-medium text-zinc-600 hover:border-emerald-500 hover:text-emerald-700"
+                              onClick={() => restoreColumn(group.key, el)}
+                            >
+                              <Plus className="h-3 w-3" /> {el}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
                   </div>
                 );
               })}
+
+              {/* ── Add Table — one control below the tables; every click
+                  appends an INDEPENDENT location table (own Location box,
+                  one header, one empty row) without touching the others. ── */}
+              <div className="mt-5 flex flex-wrap items-center gap-3">
+                <Button
+                  variant="outline"
+                  className="h-9 border-emerald-600 text-emerald-700 hover:bg-emerald-50"
+                  onClick={addTable}
+                >
+                  <Plus className="mr-1.5 h-4 w-4" /> Add Table
+                </Button>
+                <span className="text-xs text-zinc-500">
+                  Creates a new independent location table — its own Location box, exactly one header and one empty row.
+                </span>
+              </div>
 
               {/* Approval block — printed at the bottom of the report */}
               {ApprovalBlock()}

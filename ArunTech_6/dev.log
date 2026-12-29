@@ -1,11 +1,29 @@
-⨯ Failed to start server
-Error: listen EADDRINUSE: address already in use :::3000
-    at <unknown> (Error: listen EADDRINUSE: address already in use :::3000)
-    at new Promise (<anonymous>) {
-  code: 'EADDRINUSE',
-  errno: -98,
-  syscall: 'listen',
-  address: '::',
-  port: 3000
-}
-[?25h
+▲ Next.js 16.1.3 (Turbopack)
+- Local:         http://localhost:3000
+- Network:       http://21.0.3.62:3000
+- Environments: .env
+
+✓ Starting...
+✓ Ready in 690ms
+○ Compiling / ...
+ GET / 200 in 6.5s (compile: 6.2s, render: 332ms)
+[db] Using populated database (.env DATABASE_URL): /home/z/projects/draft-dd54cb3d-6bbe-4110-931c-9faae84e372f/ArunTech_7/ArunTech_6/db/custom.db
+ POST /api/auth 200 in 488ms (compile: 155ms, render: 334ms)
+ POST /api/pmi 400 in 201ms (compile: 181ms, render: 20ms)
+ GET /api/clients 200 in 119ms (compile: 104ms, render: 15ms)
+ POST /api/pmi 201 in 16ms (compile: 2ms, render: 14ms)
+ GET / 200 in 35ms (compile: 3ms, render: 31ms)
+ POST /api/pmi 409 in 15ms (compile: 4ms, render: 11ms)
+[db] Using populated database (.env DATABASE_URL): /home/z/projects/draft-dd54cb3d-6bbe-4110-931c-9faae84e372f/ArunTech_7/ArunTech_6/db/custom.db
+ GET /api/pmi/word 404 in 686ms (compile: 666ms, render: 19ms)
+ GET /api/pmi/pdf 404 in 48ms (compile: 38ms, render: 10ms)
+[db] Using populated database (.env DATABASE_URL): /home/z/projects/draft-dd54cb3d-6bbe-4110-931c-9faae84e372f/ArunTech_7/ArunTech_6/db/custom.db
+ GET /api/pmi/cmy8hk8070003neds67jpp3pv 200 in 47ms (compile: 35ms, render: 12ms)
+[db] Using populated database (.env DATABASE_URL): /home/z/projects/draft-dd54cb3d-6bbe-4110-931c-9faae84e372f/ArunTech_7/ArunTech_6/db/custom.db
+[db] Using populated database (.env DATABASE_URL): /home/z/projects/draft-dd54cb3d-6bbe-4110-931c-9faae84e372f/ArunTech_7/ArunTech_6/db/custom.db
+ GET /api/pmi/cmy8hk8070003neds67jpp3pv/word 200 in 1104ms (compile: 1030ms, render: 74ms)
+[db] Using populated database (.env DATABASE_URL): /home/z/projects/draft-dd54cb3d-6bbe-4110-931c-9faae84e372f/ArunTech_7/ArunTech_6/db/custom.db
+ GET /api/pmi/cmy8hk8070003neds67jpp3pv/pdf 200 in 1297ms (compile: 1200ms, render: 97ms)
+ DELETE /api/pmi/cmy8hk8070003neds67jpp3pv 200 in 55ms (compile: 39ms, render: 16ms)
+ GET / 200 in 38ms (compile: 2ms, render: 36ms)
+[db] Using populated database (.env DATABASE_URL): /home/z/projects/draft-dd54cb3d-6bbe-4110-931c-9faae84e372f/ArunTech_7/ArunTech_6/db/custom.db
